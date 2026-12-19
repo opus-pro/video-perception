@@ -16,13 +16,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from vlm_engine.providers import ModelBackend, get_provider
 
 DEFAULT_MODEL = "gemini-2.5-flash"
+
+# Longest image edge sent to a model, matching `video-perception sample`.
+# Image token cost grows with pixel count, so a full-resolution keyframe can
+# cost several times a 960-pixel one. 0 sends the original image.
+DEFAULT_MAX_SIZE = 960
+MAX_SIZE_ENV = "VIDEO_PERCEPTION_VLM_MAX_SIZE"
+
+# Reserved key query_vlm uses to hand what was sent back to the runner.
+_SENT_KEY = "_model_input"
 
 PRESETS_DIR = Path(__file__).parent / "presets"
 
@@ -173,6 +184,80 @@ def ensure_inspection_succeeded(output: dict) -> None:
         raise RuntimeError(f"VLM inspection failed: {preview}{suffix}")
 
 
+# ── Image Preparation ──────────────────────────────────────────
+
+def validate_max_size(value: int) -> int:
+    """Accept 0 (send the original) or an edge length of 32..4096 pixels."""
+    if value != 0 and not 32 <= value <= 4096:
+        raise ValueError("max size must be 0 or 32..4096")
+    return value
+
+
+def image_size(path: str) -> tuple[int, int]:
+    """Return (width, height) of an image as decoded by ffprobe."""
+    out = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path,
+        ],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    try:
+        width, height = (int(v) for v in out.split("x")[:2])
+    except ValueError:
+        width = height = 0
+    if width <= 0 or height <= 0:
+        raise ValueError(f"cannot read image size: {path}")
+    return width, height
+
+
+def prepare_image(image_path: str, max_size: int, work_dir: str) -> tuple[str, dict]:
+    """Downscale an image so its longest edge is at most max_size; never upscale.
+
+    Returns the path to send and a record of the source and sent sizes.
+    """
+    width, height = image_size(image_path)
+    send_path = image_path
+    if max_size and max(width, height) > max_size:
+        send_path = str(Path(work_dir) / f"{Path(image_path).stem}_max{max_size}.png")
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y", "-i", image_path, "-vf",
+                f"scale='min({max_size},iw)':'min({max_size},ih)'"
+                ":force_original_aspect_ratio=decrease",
+                send_path,
+            ],
+            capture_output=True, check=True,
+        )
+    sent_width, sent_height = (width, height) if send_path == image_path else image_size(send_path)
+    return send_path, {
+        "source_width": width,
+        "source_height": height,
+        "sent_width": sent_width,
+        "sent_height": sent_height,
+    }
+
+
+def take_model_input(response: dict) -> dict | None:
+    """Remove and return what query_vlm recorded about the request it sent."""
+    return response.pop(_SENT_KEY, None)
+
+
+def usage_totals(model_inputs: list[dict]) -> dict:
+    """Sum token usage over calls; a total is None unless every call reported it."""
+    def total(key: str) -> int | None:
+        values = [m["usage"].get(key) for m in model_inputs]
+        if not values or any(v is None for v in values):
+            return None
+        return sum(values)
+
+    return {
+        "calls": len(model_inputs),
+        "input_tokens": total("input_tokens"),
+        "output_tokens": total("output_tokens"),
+    }
+
+
 # ── VLM Client ─────────────────────────────────────────────────
 
 def query_vlm(
@@ -181,11 +266,20 @@ def query_vlm(
     user_prompt: str,
     model: str,
     backend: ModelBackend | None = None,
+    max_size: int = DEFAULT_MAX_SIZE,
 ) -> dict:
-    """Send an image to the configured VLM backend and get structured JSON back."""
+    """Send an image to the configured VLM backend and get structured JSON back.
+
+    The image is downscaled to max_size first. The returned observation carries
+    the sent image size and the backend's token usage under a reserved key that
+    the runner moves to ``model_input``.
+    """
     backend = backend or get_provider()
     try:
-        return backend.query(image_path, system_prompt, user_prompt, model)
+        with tempfile.TemporaryDirectory() as work_dir:
+            send_path, image = prepare_image(image_path, max_size, work_dir)
+            output, reported = backend.query(send_path, system_prompt, user_prompt, model)
+        return {**output, _SENT_KEY: {"image": image, "usage": reported}}
     except Exception as e:
         return {"error": str(e)}
 
@@ -206,7 +300,13 @@ def find_keyframe(keyframe_dir: str, scene_idx: int) -> str | None:
 
 # ── Core Runner ─────────────────────────────────────────────────
 
-def run_inspection(prompt: dict, scenes_path: str, keyframe_dir: str, model: str) -> dict:
+def run_inspection(
+    prompt: dict,
+    scenes_path: str,
+    keyframe_dir: str,
+    model: str,
+    max_size: int = DEFAULT_MAX_SIZE,
+) -> dict:
     """Run a prompt pack against all scenes. Returns structured JSON output."""
     with open(scenes_path) as f:
         scenes_data = json.load(f)
@@ -227,6 +327,7 @@ def run_inspection(prompt: dict, scenes_path: str, keyframe_dir: str, model: str
     print(f"vlm: {prompt['name']} model={model} scenes={len(scenes)}", file=sys.stderr)
 
     results = []
+    model_inputs: list[dict] = []
     for scene in scenes:
         idx = scene["idx"]
         keyframe = find_keyframe(keyframe_dir, idx)
@@ -237,7 +338,13 @@ def run_inspection(prompt: dict, scenes_path: str, keyframe_dir: str, model: str
             continue
 
         print(f"  scene {idx}: {Path(keyframe).name} ...", end="", file=sys.stderr, flush=True)
-        response = query_vlm(keyframe, prompt["system"], prompt["prompt"], model, backend)
+        response = query_vlm(
+            keyframe, prompt["system"], prompt["prompt"], model, backend, max_size=max_size
+        )
+        model_input = take_model_input(response)
+        if model_input:
+            response["model_input"] = model_input
+            model_inputs.append(model_input)
         response["scene_idx"] = idx
 
         if "error" not in response:
@@ -254,11 +361,19 @@ def run_inspection(prompt: dict, scenes_path: str, keyframe_dir: str, model: str
         "sensor_class": "probabilistic",
         "prompt_version": prompt["version"],
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "image_max_size": max_size,
+        "usage_totals": usage_totals(model_inputs),
         "scenes": results,
     }
 
 
-def run_inspection_fused(prompts: list[dict], scenes_path: str, keyframe_dir: str, model: str) -> dict:
+def run_inspection_fused(
+    prompts: list[dict],
+    scenes_path: str,
+    keyframe_dir: str,
+    model: str,
+    max_size: int = DEFAULT_MAX_SIZE,
+) -> dict:
     """Run N preset prompts against all scenes via a single fused VLM call per scene.
 
     Returns a dict keyed by task name; each value has the same shape as a
@@ -283,6 +398,7 @@ def run_inspection_fused(prompts: list[dict], scenes_path: str, keyframe_dir: st
     print(f"vlm[fused]: {','.join(task_names)} model={model} scenes={len(scenes)}", file=sys.stderr)
 
     per_task_scenes: dict[str, list[dict]] = {n: [] for n in task_names}
+    model_inputs: list[dict] = []
 
     for scene in scenes:
         idx = scene["idx"]
@@ -295,7 +411,10 @@ def run_inspection_fused(prompts: list[dict], scenes_path: str, keyframe_dir: st
             continue
 
         print(f"  scene {idx}: {Path(keyframe).name} ...", end="", file=sys.stderr, flush=True)
-        raw = query_vlm(keyframe, fused["system"], fused["prompt"], model, backend)
+        raw = query_vlm(keyframe, fused["system"], fused["prompt"], model, backend, max_size=max_size)
+        model_input = take_model_input(raw)
+        if model_input:
+            model_inputs.append(model_input)
         split = split_fused_response(raw, task_names)
 
         any_error = any("error" in v for v in split.values())
@@ -307,6 +426,9 @@ def run_inspection_fused(prompts: list[dict], scenes_path: str, keyframe_dir: st
 
         for n in task_names:
             entry = dict(split[n])
+            if model_input:
+                # One call served every task; the same record appears under each.
+                entry["model_input"] = model_input
             entry["scene_idx"] = idx
             per_task_scenes[n].append(entry)
 
@@ -330,6 +452,8 @@ def run_inspection_fused(prompts: list[dict], scenes_path: str, keyframe_dir: st
         "model": model,
         "backend": backend.name,
         "created_at": created_at,
+        "image_max_size": max_size,
+        "usage_totals": usage_totals(model_inputs),
     }
     return out
 
@@ -357,6 +481,13 @@ def main():
     parser.add_argument("--scenes", help="Path to scenes.json")
     parser.add_argument("--keyframe-dir", help="Directory with keyframe PNGs")
     parser.add_argument("--model", default=None, help=f"Override model (default: {DEFAULT_MODEL})")
+    parser.add_argument(
+        "--max-size",
+        type=int,
+        default=None,
+        help=f"Longest image edge sent to the model, never upscaled; 0 sends the original "
+             f"(default: ${MAX_SIZE_ENV} or {DEFAULT_MAX_SIZE})",
+    )
     args = parser.parse_args()
 
     if args.list_presets:
@@ -372,6 +503,14 @@ def main():
     if not args.scenes or not args.keyframe_dir:
         parser.error("--scenes and --keyframe-dir are required")
 
+    try:
+        max_size = validate_max_size(
+            args.max_size if args.max_size is not None
+            else int(os.environ.get(MAX_SIZE_ENV, DEFAULT_MAX_SIZE))
+        )
+    except ValueError as e:
+        parser.error(f"--max-size / ${MAX_SIZE_ENV}: {e}")
+
     backend = os.environ.get("VIDEO_PERCEPTION_VLM_BACKEND", "ollama")
     backend_default = {
         "ollama": "gemma4",
@@ -384,7 +523,7 @@ def main():
             parser.error("--preset list needs at least 2 presets when comma-separated")
         prompts = [_load_preset_by_name(n) for n in names]
         model = args.model or os.environ.get("VIDEO_PERCEPTION_VLM_MODEL") or os.environ.get("OLLAMA_MODEL") or backend_default
-        output = run_inspection_fused(prompts, args.scenes, args.keyframe_dir, model)
+        output = run_inspection_fused(prompts, args.scenes, args.keyframe_dir, model, max_size)
         ensure_inspection_succeeded(output)
         print(json.dumps(output, indent=2))
         return
@@ -392,7 +531,7 @@ def main():
     prompt = _load_preset_by_name(args.preset)
 
     model = args.model or prompt.get("model") or os.environ.get("VIDEO_PERCEPTION_VLM_MODEL") or os.environ.get("OLLAMA_MODEL") or backend_default
-    output = run_inspection(prompt, args.scenes, args.keyframe_dir, model)
+    output = run_inspection(prompt, args.scenes, args.keyframe_dir, model, max_size)
     ensure_inspection_succeeded(output)
     print(json.dumps(output, indent=2))
 

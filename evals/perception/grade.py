@@ -67,7 +67,7 @@ def norm(text) -> str:
 
 
 def grade(task: str, answer: dict, truth: dict) -> tuple[bool, str]:
-    t, l = truth["tutorial"], truth["lecture"]
+    t, l, d = truth["tutorial"], truth["lecture"], truth.get("detail", {})
     if task == "tutorial-mention":
         m = t["mention"]
         ok = within(answer.get("time_s"), m["start"] - 2.0, m["end"] + 1.0)
@@ -104,7 +104,22 @@ def grade(task: str, answer: dict, truth: dict) -> tuple[bool, str]:
         want = l["on_screen_text"][0]
         ok = "b214" in norm(answer.get("room")) and near(answer.get("start_s"), want["start"], 3.0)
         return ok, f"{answer.get('room')} @ {answer.get('start_s')} vs B214 @ {want['start']} ±3"
+    if task == "detail-serial":
+        want = d["on_screen_text"][0]
+        ok = norm(answer.get("serial")) == norm(want["text"]) and near(answer.get("start_s"), want["start"], 2.0)
+        return ok, f"{answer.get('serial')} @ {answer.get('start_s')} vs {want['text']} @ {want['start']} ±2"
+    if task == "detail-dot":
+        s, e = d["dot"]["start"], d["dot"]["end"]
+        ok = near(answer.get("appears_s"), s, 1.0) and near(answer.get("disappears_s"), e, 1.0)
+        return ok, f"{answer.get('appears_s')}-{answer.get('disappears_s')} vs {s}-{e} ±1"
     return False, "unknown task"
+
+
+def median_usage(runs: list[dict], key: str) -> float | None:
+    """Median of one usage field over the runs that report it (agents report different fields)."""
+    values = [num((r.get("usage") or {}).get(key)) for r in runs]
+    values = [v for v in values if v is not None]
+    return statistics.median(values) if values else None
 
 
 def main() -> None:
@@ -135,13 +150,18 @@ def main() -> None:
     for r in rows:
         by_cell[(r["agent"], r["model"], r["condition"])].append(r)
     tasks = sorted({r["task"] for r in rows})
-    lines = ["| Agent | Condition | Passed | Median time | Used Video Perception |", "|---|---|---|---|---|"]
+    lines = ["| Agent | Condition | Passed | Median time | Median cost | Median input tokens | Used Video Perception |",
+             "|---|---|---|---|---|---|---|"]
     for (agent, model, condition), runs in sorted(by_cell.items()):
         passed = sum(r["pass"] for r in runs)
         median = statistics.median(r["seconds"] for r in runs)
+        cost = median_usage(runs, "cost_usd")
+        tokens = median_usage(runs, "input_tokens")
         used = sum(bool(r["used_video_perception"]) for r in runs)
         label = agent if model == "default" else f"{agent} ({model})"
-        lines.append(f"| {label} | {condition} | {passed}/{len(runs)} | {median:.0f}s | {used}/{len(runs)} |")
+        lines.append(f"| {label} | {condition} | {passed}/{len(runs)} | {median:.0f}s"
+                     f" | {'-' if cost is None else f'${cost:.3f}'}"
+                     f" | {'-' if tokens is None else f'{tokens:,.0f}'} | {used}/{len(runs)} |")
     lines += ["", "| Task | " + " | ".join(f"{a}{'' if m == 'default' else ' ' + m} {c}" for a, m, c in sorted(by_cell)) + " |",
               "|---|" + "---|" * len(by_cell)]
     for task in tasks:

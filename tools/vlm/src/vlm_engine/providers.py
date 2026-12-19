@@ -14,8 +14,20 @@ class ModelBackend(Protocol):
 
     name: str
 
-    def query(self, image_path: str, system_prompt: str, user_prompt: str, model: str) -> dict:
-        """Run one structured vision inference request."""
+    def query(
+        self, image_path: str, system_prompt: str, user_prompt: str, model: str
+    ) -> tuple[dict, dict]:
+        """Run one structured vision inference request.
+
+        Returns the parsed JSON observation and the token usage the backend
+        reported, normalised by ``usage``. A backend that reports nothing
+        returns ``None`` for both counts.
+        """
+
+
+def usage(input_tokens, output_tokens) -> dict:
+    """Normalise backend token counts; ``None`` means the backend did not report it."""
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens}
 
 
 def get_provider(backend: str | None = None) -> ModelBackend:
@@ -49,7 +61,9 @@ class OllamaProvider:
     def __init__(self, base_url: str | None = None):
         self.base_url = base_url
 
-    def query(self, image_path: str, system_prompt: str, user_prompt: str, model: str) -> dict:
+    def query(
+        self, image_path: str, system_prompt: str, user_prompt: str, model: str
+    ) -> tuple[dict, dict]:
         url = self.base_url or os.environ.get("OLLAMA_URL", "http://localhost:11434")
         with open(image_path, "rb") as f:
             img_b64 = base64.b64encode(f.read()).decode()
@@ -74,7 +88,10 @@ class OllamaProvider:
         )
         resp = urllib.request.urlopen(req, timeout=120)
         data = json.loads(resp.read())
-        return json.loads(data["message"]["content"])
+        return (
+            json.loads(data["message"]["content"]),
+            usage(data.get("prompt_eval_count"), data.get("eval_count")),
+        )
 
 
 class OpenAICompatibleProvider:
@@ -93,7 +110,9 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise RuntimeError("OpenAI-compatible provider has no base URL")
 
-    def query(self, image_path: str, system_prompt: str, user_prompt: str, model: str) -> dict:
+    def query(
+        self, image_path: str, system_prompt: str, user_prompt: str, model: str
+    ) -> tuple[dict, dict]:
         with open(image_path, "rb") as f:
             img_b64 = base64.b64encode(f.read()).decode()
 
@@ -134,7 +153,11 @@ class OpenAICompatibleProvider:
             text = text.strip("`")
             if text.startswith("json"):
                 text = text[4:]
-        return json.loads(text.strip())
+        reported = data.get("usage") or {}
+        return (
+            json.loads(text.strip()),
+            usage(reported.get("prompt_tokens"), reported.get("completion_tokens")),
+        )
 
 
 def _resolve_base_url(runtime: dict, default: str) -> str:
@@ -149,7 +172,9 @@ class GeminiProvider:
 
     name = "gemini"
 
-    def query(self, image_path: str, system_prompt: str, user_prompt: str, model: str) -> dict:
+    def query(
+        self, image_path: str, system_prompt: str, user_prompt: str, model: str
+    ) -> tuple[dict, dict]:
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
             raise RuntimeError(
@@ -185,4 +210,8 @@ class GeminiProvider:
         data = json.loads(resp.read())
 
         text = data["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text)
+        reported = data.get("usageMetadata") or {}
+        return (
+            json.loads(text),
+            usage(reported.get("promptTokenCount"), reported.get("candidatesTokenCount")),
+        )
