@@ -182,7 +182,7 @@ gateway that supplies the key.
 - With the plugin it used the MCP server (`observe`, `query`, `sample`) and
   read 14 images directly. Median time fell by 12 seconds; median input tokens
   stayed about the same, because the agent's own context, not images,
-  dominates token use. Counting cuts used about a third of the tokens
-  (395,340 to 138,827) and finding the black gap, the spike and the dot cost
-  more.
+  dominates token use. Per task it went both ways: counting cuts used about a
+  third of the tokens (395,340 to 138,827), while five tasks cost more with the
+  plugin, the dot most of all (128,929 to 309,765).
 - These runs are not yet in `results/graded.jsonl` or the landing page.
