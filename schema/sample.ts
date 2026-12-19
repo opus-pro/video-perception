@@ -14,6 +14,7 @@ export const Sample = z.object({
     fps: z.number().positive(), max_frames: z.number().int().positive(),
     max_size: z.number().int().positive(), crop: z.string().nullable(),
     timeout_seconds: z.number().int().positive(),
+    dedupe: z.boolean().optional(),
   }),
   provenance: z.object({
     provider: z.literal("local-ffmpeg"), locality: z.literal("local"),
@@ -22,6 +23,8 @@ export const Sample = z.object({
   status: z.enum(["sampled", "partial"]),
   warnings: z.array(z.string()),
   frames: z.array(z.object({ id: z.string(), path: z.string(), timestamp_seconds: z.number().nonnegative() })),
+  /** Present with --dedupe: sampled times not written because they matched the kept frame `same_as`. */
+  duplicates: z.array(z.object({ timestamp_seconds: z.number().nonnegative(), same_as: z.string() })).optional(),
   sheet: z.string().nullable(),
   elapsed_ms: z.number().int().nonnegative(),
 });

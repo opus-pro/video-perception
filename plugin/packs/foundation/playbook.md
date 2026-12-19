@@ -50,6 +50,11 @@ the dimensions needed to investigate it:
   retaining context before and after the event.
 - Motion or scene-change scores suggest places to inspect; they do not prove
   semantic importance. Static slides and UI states may still matter.
+- Slides, screen recordings, and other mostly still video repeat the same
+  frame many times. Add `--dedupe` to the overview so a repeated frame is not
+  written; the manifest's `duplicates` says which kept frame each dropped time
+  matched. A change appears as a new kept frame, so the first kept frame after
+  an object is gone is the evidence that it disappeared.
 
 Use `sample --parent` for linked rounds and read their manifests. Stop when
 the question has enough cited evidence, the budget is exhausted, or another

@@ -30,6 +30,10 @@ video-perception sample video.mp4 --start 12 --end 14 --fps 8 \
   --max-frames 24 --max-size 1280 --sheet \
   --parent evidence/overview/sample.json --out evidence/detail
 
+# Mostly still video: keep only frames that differ from the last kept one.
+video-perception sample video.mp4 --end 720 --fps 0.2 --dedupe --sheet \
+  --max-frames 144 --out evidence/slides
+
 # Crop coordinates refer to display-rotated pixels before scaling.
 video-perception sample video.mp4 --start 12 --end 12.1 --fps 1 \
   --crop 10,10,200,100 --max-size 960 \
@@ -51,6 +55,14 @@ and decoded PTS in seconds, normalized so the first decoded video frame is zero.
 It does not calculate timestamps from frame number divided by nominal FPS.
 The `[start, end)` window is on this normalized video timeline. Align separately
 before joining audio or Observation tracks with another time origin.
+
+With `--dedupe`, FFmpeg's `mpdecimate` compares each selected frame, before
+scaling, with the last frame that was kept, and drops it when no 8×8 block
+differs by more than the filter's default threshold. The manifest lists each
+dropped time in `duplicates` with `same_as`, the ID of the kept frame it
+matched. Dropped frames are not written and do not count toward
+`total_frames`. A change below the threshold can hide in a dropped frame, so a
+claim about a subtle change still needs a dense window without `--dedupe`.
 
 The labelled sheet follows manifest order. Labels link back to individual
 frames for higher-resolution inspection. Cite both the sample path and frame

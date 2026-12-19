@@ -45,6 +45,10 @@ pub struct SampleOptions {
     /// Also create a timestamp-labelled contact sheet using installed ImageMagick
     #[arg(long)]
     pub sheet: bool,
+    /// Drop sampled frames that match the previous kept frame (FFmpeg mpdecimate);
+    /// sample.json lists each dropped time with the frame it matched
+    #[arg(long)]
+    pub dedupe: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -61,6 +65,13 @@ pub struct Frame {
     pub timestamp_seconds: f64,
 }
 
+/// A sampled time whose frame matched an earlier kept frame and was not written.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Duplicate {
+    pub timestamp_seconds: f64,
+    pub same_as: String,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Sample {
     contract: String,
@@ -75,6 +86,8 @@ pub struct Sample {
     status: String,
     warnings: Vec<String>,
     frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    duplicates: Vec<Duplicate>,
     sheet: Option<String>,
     elapsed_ms: u128,
 }
@@ -171,9 +184,11 @@ fn bounded(command: &mut Command, log: &PathBuf, deadline: Instant) -> Result<bo
     }
 }
 
-fn timestamps(log: &str) -> Vec<f64> {
+/// Frame times logged by one named `showinfo@<instance>` filter.
+fn timestamps(log: &str, instance: &str) -> Vec<f64> {
+    let tag = format!("[showinfo@{instance} ");
     log.lines()
-        .filter(|line| line.contains("showinfo") && line.contains("pts_time:"))
+        .filter(|line| line.contains(&tag) && line.contains("pts_time:"))
         .filter_map(|line| {
             line.split("pts_time:")
                 .nth(1)?
@@ -181,6 +196,25 @@ fn timestamps(log: &str) -> Vec<f64> {
                 .next()?
                 .parse()
                 .ok()
+        })
+        .collect()
+}
+
+/// Pair every selected time that was not kept with the last kept frame before it.
+/// When the frame cap stopped output, times after the last kept frame were cut
+/// by the cap, not matched, so they are left out.
+fn duplicates(selected: &[f64], kept: &[Frame], capped: bool) -> Vec<Duplicate> {
+    let last = kept.last().map(|f| f.timestamp_seconds);
+    selected
+        .iter()
+        .filter(|t| !kept.iter().any(|f| f.timestamp_seconds == **t))
+        .filter(|t| !(capped && last.is_some_and(|last| **t > last)))
+        .filter_map(|t| {
+            let same_as = kept.iter().rev().find(|f| f.timestamp_seconds < *t)?;
+            Some(Duplicate {
+                timestamp_seconds: *t,
+                same_as: same_as.id.clone(),
+            })
         })
         .collect()
 }
@@ -233,12 +267,20 @@ pub fn execute(o: SampleOptions) -> Result<(), String> {
     }
     fs::create_dir(&o.out).map_err(|e| format!("output must be a new directory: {e}"))?;
     let out = fs::canonicalize(&o.out).map_err(|e| e.to_string())?;
+    // With --dedupe, `showinfo@all` logs every selected frame and mpdecimate
+    // drops those that match the last kept frame before scaling, so small
+    // details are compared at source resolution.
     let filter = format!(
-        "setpts=PTS-STARTPTS,trim=start={}:end={},select='isnan(prev_selected_t)+gte(t-prev_selected_t,{})',{}scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease,showinfo",
+        "setpts=PTS-STARTPTS,trim=start={}:end={},select='isnan(prev_selected_t)+gte(t-prev_selected_t,{})',{}{}scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease,showinfo@kept",
         o.start,
         o.end,
         1.0 / o.fps,
         crop_filter(o.crop.as_deref())?,
+        if o.dedupe {
+            "showinfo@all,mpdecimate,"
+        } else {
+            ""
+        },
         o.max_size,
         o.max_size,
     );
@@ -279,7 +321,7 @@ pub fn execute(o: SampleOptions) -> Result<(), String> {
         deadline,
     )?;
     let log = fs::read_to_string(&log_path).map_err(|e| e.to_string())?;
-    let times = timestamps(&log);
+    let times = timestamps(&log, "kept");
     let frames: Vec<Frame> = times
         .into_iter()
         .enumerate()
@@ -298,6 +340,15 @@ pub fn execute(o: SampleOptions) -> Result<(), String> {
             log_path.display()
         ));
     }
+    let duplicates = if o.dedupe {
+        duplicates(
+            &timestamps(&log, "all"),
+            &frames,
+            frames.len() == o.max_frames,
+        )
+    } else {
+        Vec::new()
+    };
     let mut warnings = vec!["Sparse sampling cannot establish that unsampled events are absent. Extracted does not mean viewed by a model.".into()];
     let damaged = [
         "partial file",
@@ -308,6 +359,12 @@ pub fn execute(o: SampleOptions) -> Result<(), String> {
     ]
     .iter()
     .any(|marker| log.contains(marker));
+    if !duplicates.is_empty() {
+        warnings.push(format!(
+            "{} sampled frames matched the previous kept frame and were not written; `duplicates` lists each with the frame it matched. A change below the mpdecimate threshold can hide in a dropped frame.",
+            duplicates.len()
+        ));
+    }
     if damaged {
         warnings.push("Decoder reported damaged or incomplete input; inspect decode.log. Do not claim full-window coverage.".into());
     }
@@ -382,11 +439,12 @@ pub fn execute(o: SampleOptions) -> Result<(), String> {
         round,
         total_frames: previous_count + frames.len(),
         total_frame_budget: budget,
-        requested: serde_json::json!({"start_seconds":o.start,"end_seconds":o.end,"fps":o.fps,"max_frames":o.max_frames,"max_size":o.max_size,"crop":o.crop,"timeout_seconds":o.timeout_seconds}),
+        requested: serde_json::json!({"start_seconds":o.start,"end_seconds":o.end,"fps":o.fps,"max_frames":o.max_frames,"max_size":o.max_size,"crop":o.crop,"timeout_seconds":o.timeout_seconds,"dedupe":o.dedupe}),
         provenance: serde_json::json!({"provider":"local-ffmpeg","locality":"local","model":null,"filter":filter,"decode_log":"decode.log"}),
         status: if damaged { "partial" } else { "sampled" }.into(),
         warnings,
         frames,
+        duplicates,
         sheet,
         elapsed_ms: started.elapsed().as_millis(),
     };
@@ -403,10 +461,41 @@ mod tests {
     fn reads_pts_not_frame_index() {
         assert_eq!(
             timestamps(
-                "[Parsed_showinfo] n: 0 pts: 25 pts_time:1.04167 s:540x960\n[Parsed_showinfo] n: 1 pts: 50 pts_time:2.08333"
+                "[showinfo@kept @ 0x1] n: 0 pts: 25 pts_time:1.04167 s:540x960\n[showinfo@kept @ 0x1] n: 1 pts: 50 pts_time:2.08333",
+                "kept"
             ),
             vec![1.04167, 2.08333]
         );
+    }
+    #[test]
+    fn reads_only_the_named_showinfo() {
+        let log = "[showinfo@all @ 0x1] n: 0 pts: 0 pts_time:0\n[showinfo@all @ 0x1] n: 1 pts: 1 pts_time:0.5\n[showinfo@kept @ 0x2] n: 0 pts: 0 pts_time:0";
+        assert_eq!(timestamps(log, "all"), vec![0.0, 0.5]);
+        assert_eq!(timestamps(log, "kept"), vec![0.0]);
+    }
+    fn frame(id: &str, t: f64) -> Frame {
+        Frame {
+            id: id.into(),
+            path: format!("{id}.jpg"),
+            timestamp_seconds: t,
+        }
+    }
+    #[test]
+    fn duplicates_point_at_the_last_kept_frame() {
+        let kept = [frame("r1:f1", 0.0), frame("r1:f2", 1.0)];
+        let found = duplicates(&[0.0, 0.5, 1.0, 1.5], &kept, false);
+        let pairs: Vec<_> = found
+            .iter()
+            .map(|d| (d.timestamp_seconds, d.same_as.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![(0.5, "r1:f1"), (1.5, "r1:f2")]);
+    }
+    #[test]
+    fn duplicates_ignore_times_cut_by_the_frame_cap() {
+        let kept = [frame("r1:f1", 0.0), frame("r1:f2", 1.0)];
+        let found = duplicates(&[0.0, 0.5, 1.0, 1.5], &kept, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].timestamp_seconds, 0.5);
     }
     #[test]
     fn crop_rejects_filter_injection_and_empty_rectangles() {
