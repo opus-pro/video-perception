@@ -73,6 +73,9 @@ otherwise usable frames.
   Late windows in long videos can hit the time budget; this is not optimized seeking.
 - Frame budgets do not measure image tokens, bytes, model cost, or model viewing
   history. These remain caller-owned. Do not equate extracted frames with VLM calls.
+  `video-perception-vlm` records the image size it sent and the provider's
+  reported token usage for each call; a host agent viewing `sample` frames is
+  not measured.
 - Resizing a whole sheet can hide small text; open individual frames or crop.
 - No automatic OCR, ASR, semantic provider invocation, quality guarantee, or
   autonomous retry is added by `sample`. Use existing capabilities as needed.

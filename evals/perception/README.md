@@ -42,6 +42,11 @@ known time and nothing is downloaded or committed:
   on-screen discount code, a long pause, a black gap, and a loud beep.
 - `lecture.mp4`, 12 minutes: 18 slides with continuous narration, one spoken
   password, and a room number that is on screen for four seconds.
+- `detail.mp4`, 60 seconds at 1080p: a textured close-up with a small serial
+  number on screen for six seconds and a small red dot visible for three
+  seconds. Both are easy at full resolution and hard in a downscaled frame or a
+  contact sheet, so this video shows whether an agent moves to a larger frame
+  or a crop, and whether it measures a disappearance instead of assuming it.
 
 The script writes `ground-truth.json` next to the videos. Its timings were
 checked against FFmpeg's `blackdetect`, `silencedetect`, and `volumedetect`,
@@ -59,6 +64,8 @@ not against Video Perception.
 | `tutorial-cuts` | Count hard cuts | within 1 of the true count |
 | `lecture-password` | Find one sentence in 12 minutes | right words, time inside the sentence, 3 s early or 1 s late allowed |
 | `lecture-room` | Catch 4 s of text in 12 minutes | right room, start within 3 s |
+| `detail-serial` | Read small text in a busy close-up | exact serial, start within 2 s |
+| `detail-dot` | Catch something that appears and disappears | appear and disappear times within 1 s |
 
 ## Run it
 
@@ -87,11 +94,15 @@ python3 evals/perception/grade.py evals/perception/results/raw/*.jsonl \
 
 `run.py` writes one JSON line per run to `results/raw/`. `grade.py` reads the
 final `ANSWER:` line of each run, grades it against the ground truth, and
-writes the summary plus a per-run file with each answer, the reason it passed
+writes the summary, with the median cost or input tokens each agent reports,
+plus a per-run file with each answer, the reason it passed
 or failed, and the shell commands the agent ran. Local paths are replaced with
 `~` and `<tmp>` before anything is written.
 
 ## Results, October 2026
+
+These runs predate the `detail-*` tasks and the cost columns; the next round
+adds both.
 
 Runs: Claude Code with Sonnet and with Haiku, Codex with its default model, and
 DeepSeek Harness with its default `deepseek-flash` model, 16 runs per condition

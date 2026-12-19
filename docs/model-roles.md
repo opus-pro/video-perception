@@ -85,8 +85,12 @@ them; none of them disappears.
   motion peak is a place to look, not proof of importance.
 - **Downscaling loses small text and detail.** A contact sheet is cheap and
   lossy. Reading a label needs a larger single frame or a bounded crop.
-- **Cost is linear in frames.** Image token cost differs by provider and by
-  resolution. A sheet is one image; a dense window is many.
+- **Cost follows pixels more than image count.** Providers that bill an image
+  by its area charge for width × height, so a 1080p frame can cost about four
+  times a frame with a 960-pixel edge. `video-perception-vlm` downscales to a
+  960-pixel edge by default and records, per call, the size it sent and the
+  token usage the provider reported. A sheet is one image; a dense window is
+  many.
 - **Small local models read text, count objects, and judge spatial relations
   poorly.** Prefer them for coarse description; verify counts and text with
   a larger frame or a stronger route.
@@ -104,6 +108,16 @@ them; none of them disappears.
 - **The provider resamples silently.** Context limits force the provider to
   decode at a low frame rate or drop frames. The model sees fewer frames than
   the segment contains, and reports nothing about which ones.
+- **Some providers compress similar frames.** A provider can encode only the
+  regions that changed between neighbouring frames. A
+  [published measurement](https://www.lmms-lab.com/posts/openai-visual-token-compression/)
+  of one such provider found three effects: a change below its similarity
+  threshold is not seen, an object that disappears can be reported as still
+  present, and the model keeps compression on for small-text or fast-motion
+  questions unless the request turns it off. When the question is about small
+  text, small objects, counts, or whether something disappeared, turn frame
+  compression off explicitly. The measured saving was at most half of the
+  frame tokens, which scene-aware sampling already exceeds.
 - **Time is imprecise.** Durations, absolute timestamps, and "at 1:23"-style
   references from a video model are frequently wrong: rounded, drifted, or
   anchored to the provider's internal sampling. Treat them as hints and verify
@@ -178,7 +192,7 @@ also carry:
 | Role | Required in output or provenance |
 |---|---|
 | `asr` | `timing` as `aligned`, `estimated`, or `unknown`; language used |
-| `image-vlm` | the frame ids or timestamps the model actually received; resolution sent when downscaled |
+| `image-vlm` | the frame ids or timestamps the model actually received; resolution sent when downscaled; token usage when the provider reports it |
 | `video-vlm` | segment start and end sent; provider-side sampling if the API reports it; the model id |
 
 A manifest that cannot meet the row for its role should implement a different

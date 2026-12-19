@@ -77,6 +77,26 @@
         "room": "string",
         "start_s": "number"
       }
+    },
+    {
+      "id": "detail-serial",
+      "video": "detail.mp4",
+      "story": "Read small text in a busy close-up",
+      "prompt": "detail.mp4 is a close-up of a device. For a few seconds a serial number is printed in small text. What is the serial number, and when does it first appear?",
+      "keys": {
+        "serial": "string",
+        "start_s": "number"
+      }
+    },
+    {
+      "id": "detail-dot",
+      "video": "detail.mp4",
+      "story": "Catch something that appears and then disappears",
+      "prompt": "In detail.mp4 a small red dot shows up for a moment. When does it appear and when does it disappear?",
+      "keys": {
+        "appears_s": "number",
+        "disappears_s": "number"
+      }
     }
   ]
 }

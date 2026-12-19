@@ -279,6 +279,45 @@ def lecture(out_dir: Path, work: Path) -> dict:
     }
 
 
+def detail(out_dir: Path, work: Path) -> dict:
+    """A 60 s 1080p close-up: small text on a textured background and a dot visible for 3 s.
+
+    Both events are easy at full resolution and hard in a downscaled frame or a
+    contact sheet, so this video shows whether an agent escalates to a larger
+    frame or a crop, and whether a brief disappearance is measured or assumed.
+    """
+    size, fps, duration = "1920x1080", 30, 60.0
+    w = work / "detail"
+    w.mkdir()
+    base = w / "base.png"
+    run(["magick", "-seed", "7", "-size", size, "plasma:#4b5563-#9ca3af", "-blur", "0x1.5", str(base)])
+    serial = {"text": "QX7-4M9", "start": 20.0, "end": 26.0}
+    run(["magick", str(base), "-fill", "white", "-stroke", "#111827", "-strokewidth", "1",
+         "-font", FONT_BOLD, "-pointsize", "22", "-gravity", "southeast",
+         "-annotate", "+60+50", "Serial " + serial["text"], str(w / "serial.png")])
+    dot = {"start": 40.0, "end": 43.0, "x": 1500, "y": 300, "radius": 6}
+    run(["magick", str(base), "-fill", "#ef4444", "-stroke", "none", "-draw",
+         f"circle {dot['x']},{dot['y']} {dot['x'] + dot['radius']},{dot['y']}", str(w / "dot.png")])
+    segs = []
+    for name, seconds in [("base", 20), ("serial", 6), ("base", 14), ("dot", 3), ("base", 17)]:
+        p = w / f"seg{len(segs):02d}.mp4"
+        still(w / f"{name}.png", seconds, fps, p)
+        segs.append(p)
+    track = Track(duration)
+    spans = lay_speech(track, [(1.0, "This is a close-up of the device for the inspection log.")], w)
+    wav = w / "audio.wav"
+    track.write(wav)
+    out = out_dir / "detail.mp4"
+    assemble(segs, wav, out, w)
+    return {
+        "video": out.name,
+        "duration_s": duration,
+        "on_screen_text": [serial],
+        "dot": dot,
+        "speech": spans,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=HERE / "fixtures")
@@ -289,9 +328,10 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="vp-fixtures-") as tmp:
         work = Path(tmp)
-        truth = {"tutorial": tutorial(args.out, work), "lecture": lecture(args.out, work)}
+        truth = {"tutorial": tutorial(args.out, work), "lecture": lecture(args.out, work),
+                 "detail": detail(args.out, work)}
     (args.out / "ground-truth.json").write_text(json.dumps(truth, indent=2) + "\n")
-    print(f"wrote {args.out}/tutorial.mp4, lecture.mp4, ground-truth.json")
+    print(f"wrote {args.out}/tutorial.mp4, lecture.mp4, detail.mp4, ground-truth.json")
 
 
 if __name__ == "__main__":

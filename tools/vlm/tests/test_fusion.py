@@ -118,7 +118,7 @@ def test_run_inspection_fused_emits_one_output_per_task(tmp_path, monkeypatch):
 
     calls: list[str] = []
 
-    def fake_query(image_path, system, user, model, backend):
+    def fake_query(image_path, system, user, model, backend, **_kw):
         calls.append(image_path)
         return {
             "gibberish-text": {"dominant_text_present": False, "fully_legible": True},
