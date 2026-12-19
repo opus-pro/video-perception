@@ -85,12 +85,14 @@ them; none of them disappears.
   motion peak is a place to look, not proof of importance.
 - **Downscaling loses small text and detail.** A contact sheet is cheap and
   lossy. Reading a label needs a larger single frame or a bounded crop.
-- **Cost follows pixels more than image count.** Providers that bill an image
-  by its area charge for width × height, so a 1080p frame can cost about four
-  times a frame with a 960-pixel edge. `video-perception-vlm` downscales to a
-  960-pixel edge by default and records, per call, the size it sent and the
-  token usage the provider reported. A sheet is one image; a dense window is
-  many.
+- **Cost depends on how the provider bills images.** Most bill an image by
+  its area, so a 1080p frame can cost about four times a frame with a
+  960-pixel edge. Some charge a fixed amount per image, where downscaling
+  saves nothing. `video-perception-vlm` downscales to a 960-pixel edge by
+  default, records per call the size it sent and the token usage the provider
+  reported, and `--calibrate` measures a model's billing and picks the
+  cheapest size and detail setting that still reads small text. A sheet is one
+  image; a dense window is many.
 - **Small local models read text, count objects, and judge spatial relations
   poorly.** Prefer them for coarse description; verify counts and text with
   a larger frame or a stronger route.

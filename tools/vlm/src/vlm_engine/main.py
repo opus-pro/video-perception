@@ -22,15 +22,19 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from vlm_engine import calibrate
 from vlm_engine.providers import ModelBackend, get_provider
 
 DEFAULT_MODEL = "gemini-2.5-flash"
 
 # Longest image edge sent to a model, matching `video-perception sample`.
-# Image token cost grows with pixel count, so a full-resolution keyframe can
-# cost several times a 960-pixel one. 0 sends the original image.
+# Most backends bill images by pixel area, so a full-resolution keyframe can
+# cost several times a 960-pixel one; some charge a fixed amount per image.
+# 0 sends the original image. `--calibrate` measures which one a model does.
 DEFAULT_MAX_SIZE = 960
 MAX_SIZE_ENV = "VIDEO_PERCEPTION_VLM_MAX_SIZE"
+# The backend's image detail setting (Gemini mediaResolution, OpenAI-compatible detail).
+DETAIL_ENV = "VIDEO_PERCEPTION_VLM_DETAIL"
 
 # Reserved key query_vlm uses to hand what was sent back to the runner.
 _SENT_KEY = "_model_input"
@@ -267,6 +271,7 @@ def query_vlm(
     model: str,
     backend: ModelBackend | None = None,
     max_size: int = DEFAULT_MAX_SIZE,
+    detail: str | None = None,
 ) -> dict:
     """Send an image to the configured VLM backend and get structured JSON back.
 
@@ -278,7 +283,7 @@ def query_vlm(
     try:
         with tempfile.TemporaryDirectory() as work_dir:
             send_path, image = prepare_image(image_path, max_size, work_dir)
-            output, reported = backend.query(send_path, system_prompt, user_prompt, model)
+            output, reported = backend.query(send_path, system_prompt, user_prompt, model, detail=detail)
         return {**output, _SENT_KEY: {"image": image, "usage": reported}}
     except Exception as e:
         return {"error": str(e)}
@@ -306,6 +311,7 @@ def run_inspection(
     keyframe_dir: str,
     model: str,
     max_size: int = DEFAULT_MAX_SIZE,
+    detail: str | None = None,
 ) -> dict:
     """Run a prompt pack against all scenes. Returns structured JSON output."""
     with open(scenes_path) as f:
@@ -339,7 +345,8 @@ def run_inspection(
 
         print(f"  scene {idx}: {Path(keyframe).name} ...", end="", file=sys.stderr, flush=True)
         response = query_vlm(
-            keyframe, prompt["system"], prompt["prompt"], model, backend, max_size=max_size
+            keyframe, prompt["system"], prompt["prompt"], model, backend,
+            max_size=max_size, detail=detail,
         )
         model_input = take_model_input(response)
         if model_input:
@@ -362,6 +369,7 @@ def run_inspection(
         "prompt_version": prompt["version"],
         "created_at": datetime.now(timezone.utc).isoformat(),
         "image_max_size": max_size,
+        "image_detail": detail,
         "usage_totals": usage_totals(model_inputs),
         "scenes": results,
     }
@@ -373,6 +381,7 @@ def run_inspection_fused(
     keyframe_dir: str,
     model: str,
     max_size: int = DEFAULT_MAX_SIZE,
+    detail: str | None = None,
 ) -> dict:
     """Run N preset prompts against all scenes via a single fused VLM call per scene.
 
@@ -411,7 +420,9 @@ def run_inspection_fused(
             continue
 
         print(f"  scene {idx}: {Path(keyframe).name} ...", end="", file=sys.stderr, flush=True)
-        raw = query_vlm(keyframe, fused["system"], fused["prompt"], model, backend, max_size=max_size)
+        raw = query_vlm(
+            keyframe, fused["system"], fused["prompt"], model, backend, max_size=max_size, detail=detail
+        )
         model_input = take_model_input(raw)
         if model_input:
             model_inputs.append(model_input)
@@ -453,6 +464,7 @@ def run_inspection_fused(
         "backend": backend.name,
         "created_at": created_at,
         "image_max_size": max_size,
+        "image_detail": detail,
         "usage_totals": usage_totals(model_inputs),
     }
     return out
@@ -477,6 +489,10 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--preset", help="Built-in preset name, or comma-separated list to fuse")
     group.add_argument("--list-presets", action="store_true", help="List built-in presets")
+    group.add_argument(
+        "--calibrate", action="store_true",
+        help="Measure how the model bills images and save the cheapest setting that reads small text",
+    )
 
     parser.add_argument("--scenes", help="Path to scenes.json")
     parser.add_argument("--keyframe-dir", help="Directory with keyframe PNGs")
@@ -486,7 +502,13 @@ def main():
         type=int,
         default=None,
         help=f"Longest image edge sent to the model, never upscaled; 0 sends the original "
-             f"(default: ${MAX_SIZE_ENV} or {DEFAULT_MAX_SIZE})",
+             f"(default: ${MAX_SIZE_ENV}, else the calibrated profile, else {DEFAULT_MAX_SIZE})",
+    )
+    parser.add_argument(
+        "--detail",
+        default=None,
+        help=f"Backend image detail setting, e.g. low or high (default: ${DETAIL_ENV}, "
+             "else the calibrated profile, else the backend default)",
     )
     args = parser.parse_args()
 
@@ -497,41 +519,68 @@ def main():
                 print(f"  {d.name:<20} v{p['version']}  model={p.get('model') or DEFAULT_MODEL}", file=sys.stderr)
         return
 
+    backend = os.environ.get("VIDEO_PERCEPTION_VLM_BACKEND", "ollama")
+    backend_default = {
+        "ollama": "gemma4",
+        "gemini": "gemini-2.5-flash",
+    }.get(backend, DEFAULT_MODEL)
+    env_model = os.environ.get("VIDEO_PERCEPTION_VLM_MODEL") or os.environ.get("OLLAMA_MODEL")
+
+    if args.calibrate:
+        model = args.model or env_model or backend_default
+        try:
+            profile = calibrate.calibrate(get_provider(backend), model)
+        except calibrate.CalibrationError as e:
+            raise SystemExit(f"calibration incomplete, no profile written: {e}")
+        path = calibrate.profile_path(backend, model)
+        calibrate.save_profile(profile, path)
+        print(f"saved {path}", file=sys.stderr)
+        print(json.dumps(profile, indent=2))
+        if profile["choice"] is None:
+            print("warning: no setting read every probe; runs keep the default size and detail",
+                  file=sys.stderr)
+        return
+
     if not args.preset:
         parser.error("--preset is required")
 
     if not args.scenes or not args.keyframe_dir:
         parser.error("--scenes and --keyframe-dir are required")
 
-    try:
-        max_size = validate_max_size(
-            args.max_size if args.max_size is not None
-            else int(os.environ.get(MAX_SIZE_ENV, DEFAULT_MAX_SIZE))
-        )
-    except ValueError as e:
-        parser.error(f"--max-size / ${MAX_SIZE_ENV}: {e}")
-
-    backend = os.environ.get("VIDEO_PERCEPTION_VLM_BACKEND", "ollama")
-    backend_default = {
-        "ollama": "gemma4",
-        "gemini": "gemini-2.5-flash",
-    }.get(backend, DEFAULT_MODEL)
+    def image_settings(model: str) -> tuple[int, str | None, str | None]:
+        """Size and detail from the flags or environment; else the calibrated profile; else defaults."""
+        size = args.max_size if args.max_size is not None else os.environ.get(MAX_SIZE_ENV)
+        detail = args.detail or os.environ.get(DETAIL_ENV) or None
+        profile = None
+        if size is None and detail is None:
+            choice, path = calibrate.load_choice(backend, model)
+            if choice:
+                size, detail, profile = choice["max_size"], choice["detail"], str(path)
+        try:
+            size = validate_max_size(int(size) if size is not None else DEFAULT_MAX_SIZE)
+        except ValueError as e:
+            parser.error(f"--max-size / ${MAX_SIZE_ENV}: {e}")
+        return size, detail, profile
 
     if args.preset and "," in args.preset:
         names = [n.strip() for n in args.preset.split(",") if n.strip()]
         if len(names) < 2:
             parser.error("--preset list needs at least 2 presets when comma-separated")
         prompts = [_load_preset_by_name(n) for n in names]
-        model = args.model or os.environ.get("VIDEO_PERCEPTION_VLM_MODEL") or os.environ.get("OLLAMA_MODEL") or backend_default
-        output = run_inspection_fused(prompts, args.scenes, args.keyframe_dir, model, max_size)
+        model = args.model or env_model or backend_default
+        max_size, detail, profile = image_settings(model)
+        output = run_inspection_fused(prompts, args.scenes, args.keyframe_dir, model, max_size, detail)
+        output["_fusion"]["cost_profile"] = profile
         ensure_inspection_succeeded(output)
         print(json.dumps(output, indent=2))
         return
 
     prompt = _load_preset_by_name(args.preset)
 
-    model = args.model or prompt.get("model") or os.environ.get("VIDEO_PERCEPTION_VLM_MODEL") or os.environ.get("OLLAMA_MODEL") or backend_default
-    output = run_inspection(prompt, args.scenes, args.keyframe_dir, model, max_size)
+    model = args.model or prompt.get("model") or env_model or backend_default
+    max_size, detail, profile = image_settings(model)
+    output = run_inspection(prompt, args.scenes, args.keyframe_dir, model, max_size, detail)
+    output["cost_profile"] = profile
     ensure_inspection_succeeded(output)
     print(json.dumps(output, indent=2))
 
