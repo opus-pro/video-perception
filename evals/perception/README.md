@@ -175,14 +175,17 @@ gateway that supplies the key.
 | baseline | 20/20 | 64 s | 169,914 | 0/20 |
 | plugin | 20/20 | 52 s | 166,290 | 19/20 |
 
-- Both conditions answered every question, the `detail-*` tasks included.
-  Without the plugin, Gemini extracted frames, crops and audio with FFmpeg and
+- Both conditions answered every question, so these tasks cannot show an
+  accuracy difference for this model.
+- Without the plugin, Gemini extracted frames, crops and audio with FFmpeg and
   read them itself: 81 images and 28 audio clips over 20 runs. It never sent
   the video file to the model.
-- With the plugin it used the MCP server (`observe`, `query`, `sample`) and
-  read 14 images directly. Median time fell by 12 seconds; median input tokens
-  stayed about the same, because the agent's own context, not images,
-  dominates token use. Per task it went both ways: counting cuts used about a
-  third of the tokens (395,340 to 138,827), while five tasks cost more with the
-  plugin, the dot most of all (128,929 to 309,765).
+- With the plugin, 18 runs called `sample`, `observe` or `query`; one more
+  called only `capabilities`, and one used no plugin tool. The `detail-*`
+  runs used `sample` and then cropped with FFmpeg. Over 20 runs it read 14
+  images directly.
+- Median time fell by 12 seconds. Median input tokens stayed about the same.
+  Input tokens are summed over turns, and a median of 78% of them were cached.
+- Per-task medians come from 2 runs each and swing both ways; do not read them
+  as per-task findings.
 - These runs are not yet in `results/graded.jsonl` or the landing page.
