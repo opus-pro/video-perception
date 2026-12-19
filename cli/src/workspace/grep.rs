@@ -422,23 +422,128 @@ fn execute_window(
         return search_transcript(ws, query, time_window, limit, fmt);
     }
 
-    let tracks_dir = ws.join("tracks");
-    if !tracks_dir.exists() {
-        return Err("no tracks/ directory in Observation".into());
-    }
-
     let (start_ms, end_ms) = resolve_window(ws, window)?;
-    let available = list_tracks(&tracks_dir)?;
-    if available.is_empty() {
-        return Err("no track files found".into());
+    let tracks_dir = ws.join("tracks");
+    // --track and --field select track data; without them, transcript segments
+    // and scenes that overlap the window come back too, with or without tracks/.
+    let track_query = field.is_some() || track_filter.is_some();
+    if !tracks_dir.exists() && track_query {
+        return Err(
+            "no tracks/ directory in Observation; --track and --field need track data".into(),
+        );
     }
 
-    let (field_track, field_name) = parse_field_path(field);
-    let effective_tracks = resolve_track_list(&available, track_filter, field_track)?;
-
-    // Collect frames from all tracks
     let mut all_results = serde_json::Map::new();
     let mut total_frames = 0usize;
+
+    if tracks_dir.exists() {
+        let available = list_tracks(&tracks_dir)?;
+        if available.is_empty() && track_query {
+            return Err("no track files found".into());
+        }
+        if !available.is_empty() {
+            collect_track_window(
+                &tracks_dir,
+                &available,
+                (start_ms, end_ms),
+                field,
+                (gte, lte),
+                track_filter,
+                limit,
+                fmt,
+                &mut all_results,
+                &mut total_frames,
+            )?;
+        }
+    }
+
+    let mut timed = serde_json::Map::new();
+    if !track_query {
+        let transcript =
+            overlapping_records(&ws.join("transcript.jsonl"), start_ms, end_ms, limit)?;
+        if !transcript.is_empty() {
+            timed.insert("transcript".into(), Value::Array(transcript));
+        }
+        let scenes: Vec<Value> = overlapping_records(&ws.join("scenes.jsonl"), start_ms, end_ms, limit)?
+            .into_iter()
+            .map(|s| json!({"idx": s.get("idx"), "start_ms": s.get("start_ms"), "end_ms": s.get("end_ms")}))
+            .collect();
+        if !scenes.is_empty() {
+            timed.insert("scenes".into(), Value::Array(scenes));
+        }
+    }
+
+    let count = |key: &str| {
+        timed
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map_or(0, |a| a.len())
+    };
+    let summary = format!(
+        "{total_frames} frames, {} transcript segments, {} scenes",
+        count("transcript"),
+        count("scenes")
+    );
+    let desc = window.unwrap_or("full video");
+    if all_results.is_empty() && timed.is_empty() {
+        return Err(format!("no track data, transcript, or scenes in {desc}"));
+    }
+
+    match fmt {
+        Format::Text | Format::Stats => {
+            if !all_results.is_empty() {
+                println!("  {desc}: {total_frames} frames");
+                for (name, agg) in &all_results {
+                    println!("    {name}: {agg}");
+                }
+            }
+            if let Some(Value::Array(scenes)) = timed.get("scenes") {
+                let list: Vec<String> = scenes
+                    .iter()
+                    .map(|s| format!("{} ({}-{}ms)", s["idx"], s["start_ms"], s["end_ms"]))
+                    .collect();
+                println!("  scenes: {}", list.join(", "));
+            }
+            if let Some(Value::Array(segments)) = timed.get("transcript") {
+                println!("  transcript:");
+                for seg in segments {
+                    let start = seg.get("start_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let end = seg.get("end_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let text = seg.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    println!("    {start:>8}-{end}ms | {text}");
+                }
+            }
+            eprintln!("{summary}");
+        }
+        Format::Spans | Format::Json => {
+            all_results.extend(timed);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&Value::Object(all_results)).unwrap()
+            );
+            eprintln!("{summary}");
+        }
+    }
+
+    Ok(())
+}
+
+/// Window, filter, and summarise each selected track into `all_results`.
+#[allow(clippy::too_many_arguments)]
+fn collect_track_window(
+    tracks_dir: &Path,
+    available: &[String],
+    (start_ms, end_ms): (u64, u64),
+    field: Option<&str>,
+    (gte, lte): (Option<f64>, Option<f64>),
+    track_filter: Option<&str>,
+    limit: usize,
+    fmt: Format,
+    all_results: &mut serde_json::Map<String, Value>,
+    total_frames: &mut usize,
+) -> Result<(), String> {
+    let (field_track, field_name) = parse_field_path(field);
+    let effective_tracks = resolve_track_list(available, track_filter, field_track)?;
 
     for name in &effective_tracks {
         let path = tracks_dir.join(format!("{name}.track.jsonl"));
@@ -477,7 +582,7 @@ fn execute_window(
             windowed
         };
 
-        total_frames += filtered.len();
+        *total_frames += filtered.len();
 
         if filtered.is_empty() {
             continue;
@@ -503,39 +608,38 @@ fn execute_window(
         }
     }
 
-    if all_results.is_empty() {
-        let desc = window.unwrap_or("full video");
-        return Err(format!("no track data in {desc}"));
-    }
-
-    let desc = window.unwrap_or("full video");
-
-    match fmt {
-        Format::Text | Format::Stats => {
-            println!("  {desc}: {total_frames} frames");
-            for (name, agg) in &all_results {
-                println!("    {name}: {agg}");
-            }
-            eprintln!("{total_frames} frames");
-        }
-        Format::Spans => {
-            // Flatten spans from all tracks into output
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&Value::Object(all_results)).unwrap()
-            );
-            eprintln!("{total_frames} matching frames");
-        }
-        Format::Json => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&Value::Object(all_results)).unwrap()
-            );
-            eprintln!("{total_frames} frames");
-        }
-    }
-
     Ok(())
+}
+
+/// Records of a JSONL file whose [start_ms, end_ms) overlaps the window; none when the file is absent.
+fn overlapping_records(
+    path: &Path,
+    win_start: u64,
+    win_end: u64,
+    limit: usize,
+) -> Result<Vec<Value>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|e| format!("read {}: {e}", path.display()))?;
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let start = record.get("start_ms").and_then(|v| v.as_u64());
+        let end = record.get("end_ms").and_then(|v| v.as_u64()).or(start);
+        if let (Some(start), Some(end)) = (start, end) {
+            if start < win_end && end.max(start + 1) > win_start {
+                out.push(record);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn resolve_window(ws: &Path, window: Option<&str>) -> Result<(u64, u64), String> {
