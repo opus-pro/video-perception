@@ -110,10 +110,17 @@ A selected command provider receives one
 video-perception observation query observation
 video-perception observation query observation --at 12.5
 video-perception observation query observation --text "slide title"
+video-perception observation query observation --window 40s-50s
 video-perception compare observation-a observation-b
 ```
 
 The query command returns machine-readable evidence from an existing Observation; it does not call a model.
+
+`--window` returns what overlaps the window: summaries of each track in
+`tracks/`, the transcript segments, and the scenes (index, start, end). An
+Observation made without tracks, such as one from `probe,transcript`, still
+returns its transcript and scenes. `--track` and `--field` select track data
+only, and fail when the Observation has no `tracks/`.
 
 `observe` records the source file's absolute path, SHA-256, size, and
 modification time in `manifest.json` under `asset`. The absolute path includes

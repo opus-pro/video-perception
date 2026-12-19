@@ -526,3 +526,77 @@ fn invalid_observation_contract_is_rejected() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported Observation contract"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn window_query_returns_transcript_and_scenes_without_tracks() {
+    let bin = env!("CARGO_BIN_EXE_video-perception");
+    let observation = std::env::temp_dir().join(format!("vp-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&observation);
+    std::fs::create_dir_all(&observation).unwrap();
+    std::fs::write(
+        observation.join("manifest.json"),
+        r#"{"contract":"video-perception.observation/v1","version":"1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        observation.join("transcript.jsonl"),
+        concat!(
+            "{\"start_ms\":30000,\"end_ms\":38000,\"text\":\"before and into the window\"}\n",
+            "{\"start_ms\":43000,\"end_ms\":49000,\"text\":\"inside the window\"}\n",
+            "{\"start_ms\":50000,\"end_ms\":60000,\"text\":\"after the window\"}\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        observation.join("scenes.jsonl"),
+        "{\"idx\":0,\"start_ms\":0,\"end_ms\":36000,\"transcript\":[]}\n{\"idx\":1,\"start_ms\":36000,\"end_ms\":60000,\"transcript\":[]}\n",
+    )
+    .unwrap();
+
+    let query = |extra: &[&str]| {
+        let mut args = vec![
+            "observation",
+            "query",
+            observation.to_str().unwrap(),
+            "--window",
+            "35s-50s",
+        ];
+        args.extend_from_slice(extra);
+        Command::new(bin)
+            .args(&args)
+            .output()
+            .expect("query window")
+    };
+
+    let out = query(&[]);
+    assert!(
+        out.status.success(),
+        "query failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let texts: Vec<&str> = result["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["before and into the window", "inside the window"]);
+    assert_eq!(
+        result["scenes"],
+        serde_json::json!([
+            {"idx": 0, "start_ms": 0, "end_ms": 36000},
+            {"idx": 1, "start_ms": 36000, "end_ms": 60000}
+        ])
+    );
+
+    let text = query(&["--fmt", "text"]);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("inside the window"));
+
+    let tracks_only = query(&["--track", "signalstats"]);
+    assert!(!tracks_only.status.success());
+    assert!(String::from_utf8_lossy(&tracks_only.stderr).contains("no tracks/ directory"));
+
+    let _ = std::fs::remove_dir_all(observation);
+}
