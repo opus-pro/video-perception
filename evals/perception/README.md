@@ -148,7 +148,23 @@ What we learned:
   cuts worse and slowed quick checks more. That is why the plugin became a
   capability contract.
 
-### Gemini CLI, December 2026
+Known measurement noise:
+
+- In earlier runs some agents searched the whole disk for the video's path, and
+  Claude Code's headless mode waited for that search before exiting. The plugin
+  now says relative paths work; no plugin run in the final round took longer
+  than 179 seconds. Four baseline runs, three Haiku and one Sonnet, still
+  show the delay.
+- The first Codex baseline had account-level apps enabled. In three runs Codex
+  uploaded the video to a remote video service and answered from there. Those
+  runs were discarded and the Codex baseline was repeated with `apps = false`.
+
+DeepSeek Harness prints only its final answer in headless mode, so the
+summary's "Used Video Perception" column reads 0 for it even in the plugin
+condition. Claude Code used the plugin in about half of its runs because the
+Skill tells it to run quick checks with FFmpeg directly.
+
+## Results, Gemini CLI, December 2026
 
 Gemini CLI 0.32.1 with `gemini-helium`, 10 tasks including the two `detail-*`
 tasks, 2 runs per task and condition, December 19. Requests went through a
@@ -170,19 +186,3 @@ gateway that supplies the key.
   (395,340 to 138,827) and finding the black gap, the spike and the dot cost
   more.
 - These runs are not yet in `results/graded.jsonl` or the landing page.
-
-Known measurement noise:
-
-- In earlier runs some agents searched the whole disk for the video's path, and
-  Claude Code's headless mode waited for that search before exiting. The plugin
-  now says relative paths work; no plugin run in the final round took longer
-  than 179 seconds. Four baseline runs, three Haiku and one Sonnet, still
-  show the delay.
-- The first Codex baseline had account-level apps enabled. In three runs Codex
-  uploaded the video to a remote video service and answered from there. Those
-  runs were discarded and the Codex baseline was repeated with `apps = false`.
-
-DeepSeek Harness prints only its final answer in headless mode, so the
-summary's "Used Video Perception" column reads 0 for it even in the plugin
-condition. Claude Code used the plugin in about half of its runs because the
-Skill tells it to run quick checks with FFmpeg directly.
