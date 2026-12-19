@@ -37,13 +37,16 @@ def _png(path, width, height):
 
 class FakeBackend:
     name = "fake"
+    detail_levels = ("low",)
 
     def __init__(self, reported=None):
         self.sent = []
+        self.details = []
         self.reported = reported or providers.usage(100, 10)
 
-    def query(self, image_path, system_prompt, user_prompt, model):
+    def query(self, image_path, system_prompt, user_prompt, model, detail=None):
         self.sent.append(image_path)
+        self.details.append(detail)
         return {"ok": True}, self.reported
 
 

@@ -9,7 +9,7 @@ dependencies = []
 video-perception-vlm = "vlm_engine.main:main"
 
 [tool.setuptools.package-data]
-vlm_engine = ["presets/*/prompt.md"]
+vlm_engine = ["presets/*/prompt.md", "probes/*"]
 
 [build-system]
 requires = ["setuptools>=68.0"]
