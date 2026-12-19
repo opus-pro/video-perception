@@ -13,6 +13,8 @@ Agents run headless and isolated from the user's own configuration:
   claude  Claude Code: project settings only, strict MCP, no CLAUDE.md, no memory
   codex   Codex CLI: a temporary CODEX_HOME holding only the login
   dsh     DeepSeek Harness: a temporary DSH_HOME; needs DEEPSEEK_API_KEY
+  gemini  Gemini CLI: a temporary HOME holding only its settings; needs GEMINI_API_KEY.
+          GOOGLE_GEMINI_BASE_URL sends requests to a compatible gateway instead of Google.
 
     python3 evals/perception/run.py --agent claude --probe
     python3 evals/perception/run.py --agent claude --repeat 2 --parallel 4
@@ -39,6 +41,7 @@ DSH_PACKAGE = ROOT / "integrations" / "deepseek-harness"
 # Only what the agents and local tools need; unrelated credentials stay out of the runs.
 ENV_KEEP = {"HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "TERM",
             "WHISPER_CPP_BIN", "WHISPER_CPP_MODEL", "DEEPSEEK_API_KEY", "CODEX_HOME",
+            "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
             # Network settings, not credentials: machines behind a TLS-inspecting proxy need these to reach model APIs.
             "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy"}
@@ -180,7 +183,65 @@ def run_dsh(ws: Path, prompt: str, condition: str, env: dict, model: str | None,
             "usage": {}, "raw": raw}
 
 
-AGENTS = {"claude": run_claude, "codex": run_codex, "dsh": run_dsh}
+def run_gemini(ws: Path, prompt: str, condition: str, env: dict, model: str | None, timeout: int, home: Path) -> dict:
+    if not env.get("GEMINI_API_KEY"):
+        sys.exit("gemini runs need GEMINI_API_KEY (any value when GOOGLE_GEMINI_BASE_URL lends a key)")
+    # A temporary HOME keeps the user's settings, GEMINI.md, skills, and extensions out of both conditions.
+    fake_home = home / "home"
+    gemini_dir = fake_home / ".gemini"
+    gemini_dir.mkdir(parents=True)
+    settings: dict = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
+    if condition == "plugin":
+        shutil.copytree(PLUGIN / "skills", gemini_dir / "skills")
+        shutil.copytree(PLUGIN / "packs", gemini_dir / "packs")
+        command = shutil.which("video-perception", path=env["PATH"])
+        settings["mcpServers"] = {"video-perception": {"command": command, "args": ["mcp"]}}
+    (gemini_dir / "settings.json").write_text(json.dumps(settings, indent=2))
+    env = dict(env, HOME=str(fake_home))
+    cmd = ["gemini", "--approval-mode", "yolo", "--output-format", "stream-json", "--prompt", prompt]
+    if model:
+        cmd += ["--model", model]
+    raw, code, seconds = execute(cmd, ws, env, timeout)
+    return {"exit": code, "seconds": seconds, **parse_gemini(raw), "raw": raw}
+
+
+# Gemini CLI names MCP tools without their server, so the Video Perception server's tools are listed here.
+VP_MCP_TOOLS = {"capabilities", "catalog_list", "doctor", "extension_list", "observation_diff", "observe",
+                "query", "sample"}
+
+
+def parse_gemini(raw: str) -> dict:
+    """Read Gemini CLI stream-json: the answer, shell commands, media reads, tools, and token usage."""
+    final, commands, tools, usage = [], [], [], {}
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "message" and event.get("role") == "assistant":
+            final.append(event.get("content") or "")
+        elif event.get("type") == "tool_use":
+            name = event.get("tool_name", "")
+            parameters = event.get("parameters") or {}
+            if name in VP_MCP_TOOLS:
+                tools.append(f"mcp:video-perception:{name}")
+            elif name == "activate_skill":
+                tools.append(f"skill:{parameters.get('name', '')}")
+            else:
+                tools.append(name)
+            if name == "run_shell_command":
+                commands.append(parameters.get("command", ""))
+            elif name in ("read_file", "read_many_files"):
+                # A video read this way goes to the model as media: the agent watches it natively.
+                commands.append(f"{name} {json.dumps(parameters)}")
+        elif event.get("type") == "result":
+            stats = event.get("stats") or {}
+            usage = {"input_tokens": stats.get("input_tokens"), "output_tokens": stats.get("output_tokens"),
+                     "cached_input_tokens": stats.get("cached"), "tool_calls": stats.get("tool_calls")}
+    return {"final": "".join(final), "commands": commands, "tools": tools, "usage": usage}
+
+
+AGENTS = {"claude": run_claude, "codex": run_codex, "dsh": run_dsh, "gemini": run_gemini}
 
 
 def execute(cmd: list[str], cwd: Path, env: dict, timeout: int) -> tuple[str, int, float]:

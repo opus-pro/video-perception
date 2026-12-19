@@ -32,6 +32,14 @@ Isolation per agent, checked with `run.py --probe`:
 - **DeepSeek Harness** runs with a temporary `HOME` and `DSH_HOME`, so
   user-level skills do not load. The plugin condition installs the adapter in
   `integrations/deepseek-harness`.
+- **Gemini CLI** runs with a temporary `HOME` whose `.gemini/settings.json`
+  selects API-key auth, so the user's settings, `GEMINI.md`, skills, and
+  extensions do not load. Tools run in `yolo` approval mode, the headless
+  equivalent of the other agents' shell access. The plugin condition copies the
+  skills and packs into `.gemini/` and adds the MCP server to the settings.
+  Gemini can read a video file as media with `read_file`; the per-run log
+  records those reads, so a baseline that watched the video directly is
+  visible.
 
 ## Fixtures and ground truth
 
@@ -87,10 +95,15 @@ python3 evals/perception/run.py --agent claude --probe
 python3 evals/perception/run.py --agent claude --model sonnet --repeat 2 --parallel 4
 python3 evals/perception/run.py --agent codex --repeat 2 --parallel 4
 DEEPSEEK_API_KEY=... python3 evals/perception/run.py --agent dsh --repeat 2
+GEMINI_API_KEY=... python3 evals/perception/run.py --agent gemini --model <model> --repeat 2 --parallel 4
 
 python3 evals/perception/grade.py evals/perception/results/raw/*.jsonl \
   --out evals/perception/results/summary.md --graded evals/perception/results/graded.jsonl
 ```
+
+To send Gemini requests through a compatible gateway that supplies the key,
+set `GOOGLE_GEMINI_BASE_URL` to its Gemini API base URL; `GEMINI_API_KEY` must
+still be set, to any value.
 
 `run.py` writes one JSON line per run to `results/raw/`. `grade.py` reads the
 final `ANSWER:` line of each run, grades it against the ground truth, and
@@ -150,3 +163,29 @@ DeepSeek Harness prints only its final answer in headless mode, so the
 summary's "Used Video Perception" column reads 0 for it even in the plugin
 condition. Claude Code used the plugin in about half of its runs because the
 Skill tells it to run quick checks with FFmpeg directly.
+
+## Results, Gemini CLI, December 2026
+
+Gemini CLI 0.32.1 with `gemini-helium`, 10 tasks including the two `detail-*`
+tasks, 2 runs per task and condition, December 19. Requests went through a
+gateway that supplies the key.
+
+| Condition | Right answers | Median time | Median input tokens | Used Video Perception |
+|---|---|---|---|---|
+| baseline | 20/20 | 64 s | 169,914 | 0/20 |
+| plugin | 20/20 | 52 s | 166,290 | 19/20 |
+
+- Both conditions answered every question, so these tasks cannot show an
+  accuracy difference for this model.
+- Without the plugin, Gemini extracted frames, crops and audio with FFmpeg and
+  read them itself: 81 images and 28 audio clips over 20 runs. It never sent
+  the video file to the model.
+- With the plugin, 18 runs called `sample`, `observe` or `query`; one more
+  called only `capabilities`, and one used no plugin tool. The `detail-*`
+  runs used `sample` and then cropped with FFmpeg. Over 20 runs it read 14
+  images directly.
+- Median time fell by 12 seconds. Median input tokens stayed about the same.
+  Input tokens are summed over turns, and a median of 78% of them were cached.
+- Per-task medians come from 2 runs each and swing both ways; do not read them
+  as per-task findings.
+- These runs are not yet in `results/graded.jsonl` or the landing page.
