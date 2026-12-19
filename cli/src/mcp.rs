@@ -130,6 +130,9 @@ pub struct SampleParams {
     /// Also build a timestamp-labelled contact sheet with installed ImageMagick (default false)
     #[serde(default)]
     pub sheet: Option<bool>,
+    /// Drop sampled frames that match the previous kept frame; the manifest lists each dropped time with the frame it matched (default false)
+    #[serde(default)]
+    pub dedupe: Option<bool>,
     /// Attach images to the result: the sheet when one was built, otherwise individual frames. Default follows `sheet`.
     #[serde(default)]
     pub return_images: Option<bool>,
@@ -582,6 +585,9 @@ fn sample_args(params: &SampleParams, out: &Path) -> Vec<String> {
     if params.sheet.unwrap_or(false) {
         args.push("--sheet".to_string());
     }
+    if params.dedupe.unwrap_or(false) {
+        args.push("--dedupe".to_string());
+    }
     args
 }
 
@@ -771,6 +777,7 @@ mod tests {
             total_frame_budget: None,
             timeout_seconds: None,
             sheet: Some(true),
+            dedupe: Some(true),
             return_images: None,
             max_images: None,
         };
@@ -791,7 +798,8 @@ mod tests {
                 "24",
                 "--parent",
                 "prev/sample.json",
-                "--sheet"
+                "--sheet",
+                "--dedupe"
             ]
         );
     }

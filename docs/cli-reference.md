@@ -48,7 +48,8 @@ video-perception sample VIDEO --start 12 --end 14 --fps 8 \
 
 Local regular videos only. Optional `--crop x,y,width,height` is applied before
 scaling. New output directories contain JPEGs and `sample.json`; `--sheet`
-requests an optional ImageMagick montage. Default cumulative frame budget is
+requests an optional ImageMagick montage; `--dedupe` drops frames that match
+the previous kept frame and lists them under `duplicates`. Default cumulative frame budget is
 240 and processing timeout is 60 seconds. Selected frames carry normalized
 decoded video timestamps, not nominal frame-rate estimates. This command does
 not invoke a model. See [observation-loop.md](observation-loop.md).

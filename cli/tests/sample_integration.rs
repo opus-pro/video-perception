@@ -125,6 +125,63 @@ fn sample_links_rounds_preserves_pts_and_does_not_overwrite() {
 }
 
 #[test]
+fn dedupe_keeps_changes_and_lists_dropped_frames() {
+    let dir = directory();
+    // A still frame where a box is visible only from 1 s to 2 s.
+    let source = dir.join("still.mp4");
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=gray:size=320x180:rate=24:duration=3",
+                "-vf",
+                "drawbox=x=40:y=40:w=24:h=24:color=red:t=fill:enable='between(t,1,1.999)'",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "2",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = dir.join("deduped");
+    let output = run(&source, &out, &["--end", "3", "--fps", "4", "--dedupe"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sample: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let kept: Vec<f64> = sample["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["timestamp_seconds"].as_f64().unwrap())
+        .collect();
+    // The box appearing and disappearing are both kept.
+    assert_eq!(kept, vec![0.0, 1.0, 2.0]);
+    let duplicates = sample["duplicates"].as_array().unwrap();
+    assert_eq!(duplicates.len(), 9);
+    let last = duplicates.last().unwrap();
+    assert_eq!(last["timestamp_seconds"].as_f64().unwrap(), 2.75);
+    assert_eq!(last["same_as"], "r1:f3");
+    assert_eq!(sample["requested"]["dedupe"], true);
+    assert_eq!(sample["total_frames"], 3);
+
+    let plain = run(&source, &dir.join("plain"), &["--end", "3", "--fps", "4"]);
+    let plain: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(plain["frames"].as_array().unwrap().len(), 12);
+    assert!(plain.get("duplicates").is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn invalid_requests_and_exhausted_budget_do_not_start_work() {
     let dir = directory();
     let source = fixture(&dir, false);

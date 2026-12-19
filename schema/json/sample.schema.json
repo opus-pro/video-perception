@@ -87,6 +87,9 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
+        },
+        "dedupe": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -163,6 +166,26 @@
           "id",
           "path",
           "timestamp_seconds"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "duplicates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "timestamp_seconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "same_as": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "timestamp_seconds",
+          "same_as"
         ],
         "additionalProperties": false
       }
